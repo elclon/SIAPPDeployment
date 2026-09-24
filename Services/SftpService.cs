@@ -76,7 +76,7 @@ namespace SIAPPDeployment.Services
 
                 try
                 {
-                    using var scp = new ScpClient(connectionInfo);
+                    using var scp = new ScpClient(connectionInfo, RemotePathTransformation.ShellQuote);
                     await Task.Run(() => scp.Connect());
 
                     var fileInfo = new FileInfo(info.LocalZipPath);
