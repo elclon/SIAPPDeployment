@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Renci.SshNet;
 using SIAPPDeployment.Configuration;
@@ -157,24 +158,51 @@ namespace SIAPPDeployment.Services
             using var ssh = new SshClient(connectionInfo);
             await Task.Run(() => ssh.Connect());
 
-            string releasesPath = server.ReleasesPath.Replace("/", "\\");
-            string tempPath = server.TempPath.Replace("/", "\\");
+            string releasesPath = server.ReleasesPath.Replace("/", "\\").Replace("'", "''");
+            string tempPath = server.TempPath.Replace("/", "\\").Replace("'", "''");
+            string backendSite = (server.BackendIisSiteName ?? string.Empty).Replace("'", "''");
+            string frontendSite = (server.FrontendIisSiteName ?? string.Empty).Replace("'", "''");
+            string escapedCurrent = currentVersion.Replace("'", "''");
 
             string script = $@"
+$ProgressPreference = 'SilentlyContinue'
 $releasesDir = '{releasesPath}'
 $tempDir = '{tempPath}'
-$current = '{currentVersion}'
+$current = '{escapedCurrent}'
 $keepPast = {keepPastCount}
+$backendSite = '{backendSite}'
+$frontendSite = '{frontendSite}'
 
 $removed = 0
-if (Test-Path $releasesDir) {{
-    $allDirs = Get-ChildItem -Path $releasesDir -Directory | Sort-Object Name -Descending
+if (Test-Path -LiteralPath $releasesDir) {{
+    $allDirs = Get-ChildItem -LiteralPath $releasesDir -Directory | Sort-Object Name -Descending
     $toKeep = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     [void]$toKeep.Add($current)
-    $pastCount = 0
 
+    # Proteger siempre cualquier release al que IIS esté apuntando actualmente
+    try {{
+        Import-Module WebAdministration -ErrorAction SilentlyContinue
+        $normalizedReleases = [System.IO.Path]::GetFullPath($releasesDir).TrimEnd('\') + '\'
+        foreach ($siteName in @($backendSite, $frontendSite)) {{
+            if (-not [string]::IsNullOrWhiteSpace($siteName) -and (Test-Path ""IIS:\Sites\$siteName"")) {{
+                $phys = [string](Get-Item ""IIS:\Sites\$siteName"").physicalPath
+                if (-not [string]::IsNullOrWhiteSpace($phys)) {{
+                    $fullPhys = [System.IO.Path]::GetFullPath($phys)
+                    if ($fullPhys.StartsWith($normalizedReleases, [System.StringComparison]::OrdinalIgnoreCase)) {{
+                        $rel = $fullPhys.Substring($normalizedReleases.Length)
+                        $activeVer = ($rel -split '\\')[0]
+                        if (-not [string]::IsNullOrWhiteSpace($activeVer)) {{
+                            [void]$toKeep.Add($activeVer)
+                        }}
+                    }}
+                }}
+            }}
+        }}
+    }} catch {{ }}
+
+    $pastCount = 0
     foreach ($d in $allDirs) {{
-        if ($d.Name -ne $current -and $pastCount -lt $keepPast) {{
+        if (-not $toKeep.Contains($d.Name) -and $pastCount -lt $keepPast) {{
             [void]$toKeep.Add($d.Name)
             $pastCount++
         }}
@@ -182,16 +210,34 @@ if (Test-Path $releasesDir) {{
 
     foreach ($d in $allDirs) {{
         if (-not $toKeep.Contains($d.Name)) {{
-            Remove-Item -Path $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
-            $removed++
+            try {{
+                # Desenlazar junctions (como backend\logs) sin descender en ellas para NO tocar los logs compartidos
+                $stack = New-Object System.Collections.Generic.Stack[string]
+                $stack.Push($d.FullName)
+                while ($stack.Count -gt 0) {{
+                    $curr = $stack.Pop()
+                    foreach ($sub in [System.IO.Directory]::GetDirectories($curr)) {{
+                        $attrs = [System.IO.File]::GetAttributes($sub)
+                        if ($attrs -band [System.IO.FileAttributes]::ReparsePoint) {{
+                            [System.IO.Directory]::Delete($sub)
+                        }} else {{
+                            $stack.Push($sub)
+                        }}
+                    }}
+                }}
+                Remove-Item -LiteralPath $d.FullName -Recurse -Force -ErrorAction SilentlyContinue
+                if (-not (Test-Path -LiteralPath $d.FullName)) {{
+                    $removed++
+                }}
+            }} catch {{ }}
         }}
     }}
 
-    if (Test-Path $tempDir) {{
-        Get-ChildItem -Path $tempDir -Filter 'SIAPP_*.zip' | ForEach-Object {{
+    if (Test-Path -LiteralPath $tempDir) {{
+        Get-ChildItem -LiteralPath $tempDir -Filter 'SIAPP_*.zip' -ErrorAction SilentlyContinue | ForEach-Object {{
             $zipVer = $_.BaseName.Replace('SIAPP_', '')
             if (-not $toKeep.Contains($zipVer)) {{
-                Remove-Item -Path $_.FullName -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
             }}
         }}
     }}
@@ -199,8 +245,8 @@ if (Test-Path $releasesDir) {{
 Write-Output ""RELEASES_REMOVED:$removed""
 ";
 
-            string escapedScript = script.Replace("\r\n", " ").Replace("\n", " ");
-            string commandText = $"powershell -NoProfile -Command \"{escapedScript}\"";
+            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
+            string commandText = $"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}";
 
             var command = await Task.Run(() =>
             {

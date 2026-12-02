@@ -120,12 +120,7 @@ namespace SIAPPDeployment.Services
                 result.Steps.Add(step6);
                 if (!step6.Success)
                 {
-                    // Preguntar si desea Rollback
-                    if (!isDryRun && ConsoleHelper.AskConfirmation("El Health Check de la API falló. ¿Desea restaurar la versión previa (Rollback)?"))
-                    {
-                        Console.WriteLine("Iniciando Rollback...");
-                        // Rollback logic
-                    }
+                    await TryRollbackIfNeededAsync("El Health Check de la API falló.", info, isDryRun, autoConfirm, password ?? "");
                     return Fail(result, step6, overallStart);
                 }
 
@@ -133,7 +128,11 @@ namespace SIAPPDeployment.Services
                 ConsoleHelper.PrintStepStart(7, 8, "Verificando Frontend...");
                 var step7 = await _healthCheckService.CheckFrontendAsync(info);
                 result.Steps.Add(step7);
-                if (!step7.Success) return Fail(result, step7, overallStart);
+                if (!step7.Success)
+                {
+                    await TryRollbackIfNeededAsync("El Health Check del Frontend falló.", info, isDryRun, autoConfirm, password ?? "");
+                    return Fail(result, step7, overallStart);
+                }
 
                 // [8/8] Limpiando versiones pasadas (servidor y local)
                 ConsoleHelper.PrintStepStart(8, 8, "Limpiando versiones pasadas...");
@@ -158,6 +157,42 @@ namespace SIAPPDeployment.Services
             }
 
             return result;
+        }
+
+        private async Task TryRollbackIfNeededAsync(string reason, DeploymentInfo info, bool isDryRun, bool autoConfirm, string password)
+        {
+            if (isDryRun) return;
+            if (string.IsNullOrWhiteSpace(info.PreviousBackendPath) && string.IsNullOrWhiteSpace(info.PreviousFrontendPath))
+            {
+                return;
+            }
+
+            bool shouldRollback = autoConfirm ||
+                ConsoleHelper.AskConfirmation($"{reason} ¿Desea restaurar la versión previa en IIS (Rollback instantáneo)?");
+
+            if (!shouldRollback) return;
+
+            Console.ForegroundColor = ConsoleColor.Yellow;
+            Console.WriteLine("      ↺ Ejecutando rollback atómico en IIS hacia la versión previa...");
+            Console.ResetColor();
+
+            var rollbackResult = await _activationService.RollbackToPathsAsync(
+                info.PreviousBackendPath,
+                info.PreviousFrontendPath,
+                password);
+
+            if (rollbackResult.Success)
+            {
+                Console.ForegroundColor = ConsoleColor.Green;
+                Console.WriteLine($"      ✓ Rollback completado en {rollbackResult.Duration:ss}s. El sistema volvió a la versión anterior.");
+                Console.ResetColor();
+            }
+            else
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine($"      ✗ Error al ejecutar Rollback: {rollbackResult.ErrorMessage}");
+                Console.ResetColor();
+            }
         }
 
         private static DeploymentResult Fail(DeploymentResult result, StepResult failedStep, DateTime start)

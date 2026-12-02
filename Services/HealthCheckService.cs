@@ -49,19 +49,26 @@ namespace SIAPPDeployment.Services
 
             try
             {
-                // Reintentos automáticos para dar tiempo a que IIS cargue el Application Pool
-                int maxRetries = 5;
+                // Reintentos automáticos para dar tiempo a que IIS cargue el nuevo Application Pool
+                int maxRetries = 6;
+                int? lastStatusCode = null;
                 for (int attempt = 1; attempt <= maxRetries; attempt++)
                 {
                     try
                     {
                         var response = await _httpClient.GetAsync(_settings.ApiUrl);
+                        lastStatusCode = (int)response.StatusCode;
                         if (response.IsSuccessStatusCode)
                         {
                             result.Success = true;
                             result.Duration = DateTime.Now - startTime;
                             ConsoleHelper.PrintStepSuccess($"API respondió HTTP {(int)response.StatusCode} OK ({result.Duration:ss}s)");
                             return result;
+                        }
+
+                        if (attempt < maxRetries)
+                        {
+                            await Task.Delay(3000);
                         }
                     }
                     catch
@@ -72,7 +79,9 @@ namespace SIAPPDeployment.Services
                 }
 
                 result.Success = false;
-                result.ErrorMessage = $"La API no respondió satisfactoriamente en {_settings.ApiUrl}";
+                result.ErrorMessage = lastStatusCode.HasValue
+                    ? $"La API respondió HTTP {lastStatusCode.Value} en {_settings.ApiUrl} tras {maxRetries} intentos."
+                    : $"La API no respondió satisfactoriamente en {_settings.ApiUrl}";
                 ConsoleHelper.PrintStepFailed(result.ErrorMessage);
                 return result;
             }
@@ -111,21 +120,42 @@ namespace SIAPPDeployment.Services
 
             try
             {
-                var response = await _httpClient.GetAsync(_settings.FrontendUrl);
-                if (response.IsSuccessStatusCode)
+                int maxRetries = 3;
+                int? lastStatusCode = null;
+                for (int attempt = 1; attempt <= maxRetries; attempt++)
                 {
-                    string content = await response.Content.ReadAsStringAsync();
-                    if (!string.IsNullOrEmpty(content) && content.Contains("<html", StringComparison.OrdinalIgnoreCase))
+                    try
                     {
-                        result.Success = true;
-                        result.Duration = DateTime.Now - startTime;
-                        ConsoleHelper.PrintStepSuccess($"Frontend respondió HTTP {(int)response.StatusCode} con HTML válido");
-                        return result;
+                        var response = await _httpClient.GetAsync(_settings.FrontendUrl);
+                        lastStatusCode = (int)response.StatusCode;
+                        if (response.IsSuccessStatusCode)
+                        {
+                            string content = await response.Content.ReadAsStringAsync();
+                            if (!string.IsNullOrEmpty(content) && content.Contains("<html", StringComparison.OrdinalIgnoreCase))
+                            {
+                                result.Success = true;
+                                result.Duration = DateTime.Now - startTime;
+                                ConsoleHelper.PrintStepSuccess($"Frontend respondió HTTP {(int)response.StatusCode} con HTML válido");
+                                return result;
+                            }
+                        }
+
+                        if (attempt < maxRetries)
+                        {
+                            await Task.Delay(2000);
+                        }
+                    }
+                    catch
+                    {
+                        if (attempt == maxRetries) throw;
+                        await Task.Delay(2000);
                     }
                 }
 
                 result.Success = false;
-                result.ErrorMessage = $"El Frontend respondió con código {(int)response.StatusCode} o contenido no válido.";
+                result.ErrorMessage = lastStatusCode.HasValue
+                    ? $"El Frontend respondió con código {lastStatusCode.Value} o contenido no válido."
+                    : "El Frontend no respondió con contenido HTML válido.";
                 ConsoleHelper.PrintStepFailed(result.ErrorMessage);
                 return result;
             }

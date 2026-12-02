@@ -11,5 +11,7 @@ namespace SIAPPDeployment.Models
         public string LocalZipPath { get; set; } = string.Empty;
         public string RemoteZipPath { get; set; } = string.Empty;
         public string RemoteReleaseFolder { get; set; } = string.Empty;
+        public string PreviousBackendPath { get; set; } = string.Empty;
+        public string PreviousFrontendPath { get; set; } = string.Empty;
     }
 }

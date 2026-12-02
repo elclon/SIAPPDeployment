@@ -68,6 +68,32 @@ namespace SIAPPDeployment
                 Console.WriteLine();
             }
 
+            // 3.1. Soporte de rollback manual inmediato: --rollback <version>
+            int rollbackIdx = Array.FindIndex(args, a => a.Equals("--rollback", StringComparison.OrdinalIgnoreCase));
+            if (rollbackIdx >= 0)
+            {
+                if (rollbackIdx + 1 >= args.Length || string.IsNullOrWhiteSpace(args[rollbackIdx + 1]))
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("Uso: SIAPPDeployment --rollback <version> (ej. --rollback 2026.11.30.003)");
+                    Console.ResetColor();
+                    return 1;
+                }
+
+                string targetVersion = args[rollbackIdx + 1];
+                var activationService = serviceProvider.GetRequiredService<IReleaseActivationService>();
+                ConsoleHelper.PrintHeader($"ROLLBACK ATÓMICO EN IIS -> {targetVersion}");
+                var rbResult = await activationService.RollbackReleaseAsync(targetVersion, password ?? "");
+                if (rbResult.Success)
+                {
+                    ConsoleHelper.PrintStepSuccess($"Rollback a versión {targetVersion} completado en {rbResult.Duration:ss}s.");
+                    return 0;
+                }
+
+                ConsoleHelper.PrintStepFailed(rbResult.ErrorMessage);
+                return 1;
+            }
+
             // 4. Ejecutar el orquestador
             var orchestrator = serviceProvider.GetRequiredService<IDeploymentOrchestrator>();
             var result = await orchestrator.RunDeploymentAsync(isDryRun, autoConfirm, password);
