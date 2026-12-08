@@ -155,9 +155,6 @@ namespace SIAPPDeployment.Services
                 new PasswordAuthenticationMethod(server.Username, password)
             );
 
-            using var ssh = new SshClient(connectionInfo);
-            await Task.Run(() => ssh.Connect());
-
             string releasesPath = server.ReleasesPath.Replace("/", "\\").Replace("'", "''");
             string tempPath = server.TempPath.Replace("/", "\\").Replace("'", "''");
             string backendSite = (server.BackendIisSiteName ?? string.Empty).Replace("'", "''");
@@ -245,17 +242,7 @@ if (Test-Path -LiteralPath $releasesDir) {{
 Write-Output ""RELEASES_REMOVED:$removed""
 ";
 
-            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-            string commandText = $"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}";
-
-            var command = await Task.Run(() =>
-            {
-                var cmd = ssh.CreateCommand(commandText);
-                cmd.Execute();
-                return cmd;
-            });
-
-            ssh.Disconnect();
+            var command = await RemotePowerShellHelper.ExecuteScriptAsync(connectionInfo, server.TempPath, script);
 
             int remoteRemoved = 0;
             string output = command.Result ?? string.Empty;

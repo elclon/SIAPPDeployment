@@ -52,8 +52,7 @@ namespace SIAPPDeployment.Services
 
             try
             {
-                using var ssh = CreateSshClient(password);
-                await Task.Run(() => ssh.Connect());
+                var connectionInfo = CreateConnectionInfo(password);
 
                 string remoteReleaseDir = $"{_settings.ReleasesPath}\\{info.Version}".Replace("/", "\\");
                 string remoteZip = info.RemoteZipPath.Replace("/", "\\");
@@ -69,8 +68,7 @@ namespace SIAPPDeployment.Services
                     _settings.FrontendIisSiteName,
                     _settings.FrontendAppPoolName);
 
-                var cmdResult = await ExecutePowerShellAsync(ssh, psScript);
-                ssh.Disconnect();
+                var cmdResult = await RemotePowerShellHelper.ExecuteScriptAsync(connectionInfo, _settings.TempPath, psScript);
 
                 if (cmdResult.ExitStatus != 0)
                 {
@@ -139,8 +137,7 @@ namespace SIAPPDeployment.Services
 
             try
             {
-                using var ssh = CreateSshClient(password);
-                await Task.Run(() => ssh.Connect());
+                var connectionInfo = CreateConnectionInfo(password);
 
                 string psScript = BuildSwitchOnlyScript(
                     _settings.BackendIisSiteName,
@@ -150,8 +147,7 @@ namespace SIAPPDeployment.Services
                     _settings.FrontendAppPoolName,
                     frontendPath ?? string.Empty);
 
-                var cmdResult = await ExecutePowerShellAsync(ssh, psScript);
-                ssh.Disconnect();
+                var cmdResult = await RemotePowerShellHelper.ExecuteScriptAsync(connectionInfo, _settings.TempPath, psScript);
 
                 if (cmdResult.ExitStatus != 0)
                 {
@@ -176,15 +172,14 @@ namespace SIAPPDeployment.Services
             }
         }
 
-        private SshClient CreateSshClient(string password)
+        private ConnectionInfo CreateConnectionInfo(string password)
         {
-            var connectionInfo = new ConnectionInfo(
+            return new ConnectionInfo(
                 _settings.Host,
                 _settings.Port,
                 _settings.Username,
                 new PasswordAuthenticationMethod(_settings.Username, password)
             );
-            return new SshClient(connectionInfo);
         }
 
         private static string EscapePsSingleQuoted(string value)
@@ -419,19 +414,6 @@ if ($frontendSite -and $frontendPath) {{
 
 Write-Output 'ROLLBACK_OK'
 ";
-        }
-
-        private static async Task<SshCommand> ExecutePowerShellAsync(SshClient ssh, string script)
-        {
-            string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-            string commandText = $"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}";
-
-            return await Task.Run(() =>
-            {
-                var cmd = ssh.CreateCommand(commandText);
-                cmd.Execute();
-                return cmd;
-            });
         }
     }
 }
